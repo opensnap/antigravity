@@ -268,15 +268,75 @@ installed_version() {
   cat "$file" 2>/dev/null || true
 }
 
+remove_helper_symlink() {
+  local link="$1"
+  local target_prefix="$2"
+  if [ -L "$link" ]; then
+    case "$(readlink "$link" 2>/dev/null || true)" in
+      "${target_prefix}"*)
+        rm -f "$link"
+        return 0
+        ;;
+    esac
+  fi
+  return 1
+}
+
+installed_desktop_command() {
+  local cmd
+  for cmd in /usr/local/bin/antigravity-app /usr/local/bin/antigravity; do
+    if [ -x "$cmd" ] && [ -L "$cmd" ]; then
+      case "$(readlink "$cmd" 2>/dev/null || true)" in
+        /opt/antigravity/*)
+          printf '%s\n' "$cmd"
+          return 0
+          ;;
+      esac
+    fi
+  done
+  return 0
+}
+
+cleanup_legacy_desktop_launcher() {
+  local active_launcher="$1"
+  local legacy_launcher="antigravity"
+  if [ "$active_launcher" = "antigravity" ]; then
+    legacy_launcher="antigravity-app"
+  fi
+  local migrated=0
+  if remove_helper_symlink "/usr/local/bin/$legacy_launcher" "/opt/antigravity/"; then
+    migrated=1
+  fi
+  local legacy_desktop="/usr/share/applications/${legacy_launcher}.desktop"
+  if [ -f "$legacy_desktop" ] && grep -Eq "^Exec=/usr/local/bin/${legacy_launcher}([[:space:]]|$)" "$legacy_desktop"; then
+    rm -f "$legacy_desktop"
+    migrated=1
+  fi
+  if [ "$migrated" -eq 1 ]; then
+    rm -f "/usr/share/icons/hicolor/512x512/apps/${legacy_launcher}.png"
+    log "Migrated legacy Antigravity launcher from $legacy_launcher to $active_launcher."
+    return 0
+  fi
+  return 1
+}
+
 install_desktop_app() {
   local tmpdir="$1"
   local js="$2"
   local version url
   read -r version url < <(resolve_desktop_download "$js")
   local root="/opt/antigravity"
-  local target="$root/$DESKTOP_TOP/antigravity"
   local version_file="$root/.antigravity-linux-version"
-  if [ "$FORCE" -eq 0 ] && [ -x "$target" ] && [ "$(installed_version "$version_file")" = "$version" ]; then
+  local current_launcher=""
+  if [ -x "$root/$DESKTOP_TOP/antigravity-app" ] && [ -x /usr/local/bin/antigravity-app ] && [ -f /usr/share/applications/antigravity-app.desktop ]; then
+    current_launcher="antigravity-app"
+  elif [ -x "$root/$DESKTOP_TOP/antigravity" ] && [ -x /usr/local/bin/antigravity ] && [ -f /usr/share/applications/antigravity.desktop ]; then
+    current_launcher="antigravity"
+  fi
+  if [ "$FORCE" -eq 0 ] && [ -n "$current_launcher" ] && [ "$(installed_version "$version_file")" = "$version" ]; then
+    if cleanup_legacy_desktop_launcher "$current_launcher"; then
+      refresh_desktop_caches
+    fi
     log "Antigravity 2.0 $version is already installed."
     return
   fi
@@ -289,9 +349,16 @@ install_desktop_app() {
   top_dir=$(sed -n '1{s#/.*##;p;q}' "$tmpdir/desktop-list.txt")
   [ "$top_dir" = "$DESKTOP_TOP" ] || err "Unexpected Antigravity archive layout: $top_dir"
   tar -xzf "$archive" -C "$tmpdir"
-  [ -x "$tmpdir/$top_dir/antigravity" ] || err "Antigravity launcher not found inside tarball."
+  local launcher=""
+  if [ -x "$tmpdir/$top_dir/antigravity-app" ]; then
+    launcher="antigravity-app"
+  elif [ -x "$tmpdir/$top_dir/antigravity" ]; then
+    launcher="antigravity"
+  else
+    err "Antigravity launcher not found inside tarball."
+  fi
 
-  local icon_staged="$tmpdir/antigravity.png"
+  local icon_staged="$tmpdir/${launcher}.png"
   if [ -f "$tmpdir/$top_dir/resources/app.asar" ]; then
     asar_extract_icon_png "$tmpdir/$top_dir/resources/app.asar" "$icon_staged" || warn "Could not extract desktop icon; continuing."
   fi
@@ -304,23 +371,24 @@ install_desktop_app() {
   fix_chrome_sandbox "${root}.new/$top_dir/chrome-sandbox"
   safe_replace_dir "${root}.new" "$root"
 
-  ln -sfn "$root/$top_dir/antigravity" /usr/local/bin/antigravity
+  ln -sfn "$root/$top_dir/$launcher" "/usr/local/bin/$launcher"
   mkdir -p /usr/share/icons/hicolor/512x512/apps /usr/share/applications
   if [ -f "$icon_staged" ]; then
-    install -m 0644 "$icon_staged" /usr/share/icons/hicolor/512x512/apps/antigravity.png
+    install -m 0644 "$icon_staged" "/usr/share/icons/hicolor/512x512/apps/${launcher}.png"
   fi
-  cat > /usr/share/applications/antigravity.desktop <<DESKTOP
+  cat > "/usr/share/applications/${launcher}.desktop" <<DESKTOP
 [Desktop Entry]
 Name=Antigravity
 Comment=Google Antigravity 2.0 agent platform
-Exec=/usr/local/bin/antigravity %U
-Icon=antigravity
+Exec=/usr/local/bin/${launcher} %U
+Icon=${launcher}
 Terminal=false
 Type=Application
 Categories=Development;IDE;
 StartupNotify=true
 StartupWMClass=Antigravity
 DESKTOP
+  cleanup_legacy_desktop_launcher "$launcher" || true
   refresh_desktop_caches
   log "Installed Antigravity 2.0 $version at $root/$top_dir"
 }
@@ -471,9 +539,11 @@ SH
 
 print_status() {
   log "Antigravity Linux status"
-  if [ -x /usr/local/bin/antigravity ]; then
+  local desktop_cmd
+  desktop_cmd=$(installed_desktop_command)
+  if [ -n "$desktop_cmd" ]; then
     log "- Antigravity 2.0: installed ($(installed_version /opt/antigravity/.antigravity-linux-version))"
-    log "  Command: /usr/local/bin/antigravity"
+    log "  Command: $desktop_cmd"
   else
     log "- Antigravity 2.0: not installed by this helper"
   fi
@@ -517,7 +587,9 @@ print_success_summary() {
   log ""
   log "Installed:"
   if [ "$INSTALL_DESKTOP" -eq 1 ]; then
-    log "- Antigravity 2.0: /usr/local/bin/antigravity"
+    local desktop_cmd
+    desktop_cmd=$(installed_desktop_command)
+    log "- Antigravity 2.0: ${desktop_cmd:-/usr/local/bin/antigravity-app}"
   fi
   if [ "$INSTALL_IDE" -eq 1 ]; then
     log "- Antigravity IDE: /usr/local/bin/antigravity-ide"
@@ -540,9 +612,11 @@ print_success_summary() {
 uninstall_all() {
   require_root_or_reexec
   rm -rf /opt/antigravity /opt/antigravity.new /opt/antigravity.previous /opt/antigravity-ide /opt/antigravity-ide.new /opt/antigravity-ide.previous
-  rm -f /usr/local/bin/antigravity /usr/local/bin/antigravity-ide /usr/local/bin/update-antigravity /usr/local/bin/update-antigravity-ide /usr/local/bin/antigravity-linux
-  rm -f /usr/share/applications/antigravity.desktop /usr/share/applications/antigravity-ide.desktop
-  rm -f /usr/share/icons/hicolor/512x512/apps/antigravity.png /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png
+  remove_helper_symlink /usr/local/bin/antigravity /opt/antigravity/ || true
+  remove_helper_symlink /usr/local/bin/antigravity-app /opt/antigravity/ || true
+  rm -f /usr/local/bin/antigravity-ide /usr/local/bin/update-antigravity /usr/local/bin/update-antigravity-ide /usr/local/bin/antigravity-linux
+  rm -f /usr/share/applications/antigravity.desktop /usr/share/applications/antigravity-app.desktop /usr/share/applications/antigravity-ide.desktop
+  rm -f /usr/share/icons/hicolor/512x512/apps/antigravity.png /usr/share/icons/hicolor/512x512/apps/antigravity-app.png /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png
   rm -f /usr/share/nautilus-python/extensions/open-in-antigravity-ide.py
   refresh_desktop_caches
   log "Removed helper-managed Antigravity files. User settings under home directories were left untouched."

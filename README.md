@@ -31,7 +31,7 @@ This project does **not** mirror, modify, or redistribute Google Antigravity. Th
 - Installs app menu launchers.
 - Installs icons when available from the tarball.
 - Adds command-line launchers:
-  - `antigravity`
+  - `antigravity-app`
   - `antigravity-ide`
 - Adds update helper:
   - `sudo antigravity-linux update --all`
@@ -146,7 +146,7 @@ The uninstall removes helper-managed files from `/opt`, `/usr/local/bin`, `/usr/
 |---|---|
 | Antigravity 2.0 | `/opt/antigravity` |
 | Antigravity IDE | `/opt/antigravity-ide` |
-| CLI launchers | `/usr/local/bin/antigravity`, `/usr/local/bin/antigravity-ide` |
+| CLI launchers | `/usr/local/bin/antigravity-app`, `/usr/local/bin/antigravity-ide` |
 | Update helper | `/usr/local/bin/antigravity-linux` |
 | App launchers | `/usr/share/applications/antigravity*.desktop` |
 | Icons | `/usr/share/icons/hicolor/512x512/apps/` |

@@ -144,10 +144,10 @@ Uninstall removes helper-managed files under /opt, /usr/local/bin, /usr/share/ap
 
 - Google Antigravity 2.0: /opt/antigravity
 - Antigravity IDE: /opt/antigravity-ide
-- CLI launchers: /usr/local/bin/antigravity and /usr/local/bin/antigravity-ide
+- CLI launchers: /usr/local/bin/antigravity-app and /usr/local/bin/antigravity-ide
 - Update helper: /usr/local/bin/antigravity-linux
 - Desktop-specific update helpers: /usr/local/bin/update-antigravity and /usr/local/bin/update-antigravity-ide
-- App launchers: /usr/share/applications/antigravity.desktop and /usr/share/applications/antigravity-ide.desktop
+- App launchers: /usr/share/applications/antigravity-app.desktop and /usr/share/applications/antigravity-ide.desktop
 - Icons: /usr/share/icons/hicolor/512x512/apps/
 - Optional Nautilus extension: /usr/share/nautilus-python/extensions/open-in-antigravity-ide.py
 
@@ -229,14 +229,14 @@ The installation is designed to be reversible. The --uninstall command removes:
 - /opt/antigravity-ide
 - /opt/antigravity-ide.new
 - /opt/antigravity-ide.previous
-- /usr/local/bin/antigravity
+- /usr/local/bin/antigravity-app (and legacy /usr/local/bin/antigravity symlink)
 - /usr/local/bin/antigravity-ide
 - /usr/local/bin/update-antigravity
 - /usr/local/bin/update-antigravity-ide
 - /usr/local/bin/antigravity-linux
-- /usr/share/applications/antigravity.desktop
+- /usr/share/applications/antigravity-app.desktop (and legacy /usr/share/applications/antigravity.desktop)
 - /usr/share/applications/antigravity-ide.desktop
-- /usr/share/icons/hicolor/512x512/apps/antigravity.png
+- /usr/share/icons/hicolor/512x512/apps/antigravity-app.png (and legacy /usr/share/icons/hicolor/512x512/apps/antigravity.png)
 - /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png
 - /usr/share/nautilus-python/extensions/open-in-antigravity-ide.py
 
