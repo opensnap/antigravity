@@ -19,6 +19,14 @@ DO_PRINT_DOWNLOADS=0
 FORCE=0
 YES=0
 INSTALLER_URL="${ANTIGRAVITY_LINUX_INSTALLER_URL:-}"
+TMPDIR_PATH=""
+
+cleanup() {
+  if [ -n "${TMPDIR_PATH:-}" ] && [ -d "${TMPDIR_PATH:-}" ]; then
+    rm -rf "$TMPDIR_PATH"
+  fi
+}
+trap cleanup EXIT
 
 log() { printf '%s\n' "$*"; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
@@ -122,44 +130,63 @@ install_deps_debian() {
   fi
 }
 
-resolve_main_bundle() {
+fetch_download_page() {
   local tmpdir="$1"
+  curl -fsSL --compressed --retry 3 -o "$tmpdir/download.html" "$DOWNLOAD_PAGE"
+}
+
+fetch_download_bundles() {
+  local tmpdir="$1"
+  if [ -f "$tmpdir/.bundles-fetched" ]; then
+    return 0
+  fi
+  touch "$tmpdir/.bundles-fetched"
   local html="$tmpdir/download.html"
-  local js="$tmpdir/download.js"
-  curl -fsSL --compressed --retry 3 -o "$html" "$DOWNLOAD_PAGE"
-  local main_js_url
-  main_js_url=$(python3 - "$html" "$DOWNLOAD_PAGE" <<'PY'
+  local js_urls
+  js_urls=$(python3 - "$html" "$DOWNLOAD_PAGE" <<'PY'
 import re, sys
 from pathlib import Path
 from urllib.parse import urljoin
 html = Path(sys.argv[1]).read_text(errors='replace')
 page = sys.argv[2]
-# Prefer the application bundle that contains the download data.
-matches = re.findall(r'(?:src|href)=["\']([^"\']*main-[^"\']+\.js)["\']', html)
-if not matches:
-    matches = re.findall(r'(?:src|href)=["\']([^"\']+\.js)["\']', html)
-if not matches:
-    raise SystemExit('Could not find JavaScript bundle on the official Antigravity download page')
-print(urljoin(page, matches[-1]))
+seen = set()
+main_matches = re.findall(r'(?:src|href)=["\']([^"\']*main-[^"\']+\.js)["\']', html)
+all_matches = re.findall(r'(?:src|href)=["\']([^"\']+\.js)["\']', html)
+for m in main_matches + all_matches:
+    full = urljoin(page, m)
+    if full not in seen:
+        seen.add(full)
+        print(full)
 PY
 )
-  curl -fsSL --compressed --retry 3 -o "$js" "$main_js_url"
-  printf '%s\n' "$js"
+  local idx=0
+  while IFS= read -r js_url; do
+    [ -n "$js_url" ] || continue
+    idx=$((idx + 1))
+    curl -fsSL --compressed --retry 3 -o "$tmpdir/bundle_${idx}.js" "$js_url" || true
+  done <<< "$js_urls"
 }
 
-resolve_download_from_bundle() {
-  local js="$1"
+resolve_download_from_dir() {
+  local tmpdir="$1"
   local product="$2"
-  python3 - "$js" "$AG_PLATFORM" "$product" <<'PY'
+  python3 - "$tmpdir" "$AG_PLATFORM" "$product" <<'PY'
 import html, re, sys
 from pathlib import Path
 from urllib.parse import unquote
-bundle = html.unescape(Path(sys.argv[1]).read_text(errors='replace'))
+
+tmpdir = Path(sys.argv[1])
 platform = sys.argv[2]
 product = sys.argv[3]
 
-# Normalize escaped slashes sometimes found in JS string literals.
-text = bundle.replace('\\/', '/')
+texts = []
+for p in sorted(tmpdir.glob('*')):
+    if p.suffix in ('.html', '.js'):
+        try:
+            # Normalize HTML entities and escaped slashes sometimes found in JS string literals.
+            texts.append(html.unescape(p.read_text(errors='replace')).replace('\\/', '/'))
+        except Exception:
+            pass
 
 def fail(msg):
     raise SystemExit(msg)
@@ -174,24 +201,31 @@ def version_from_url(url):
     return 'unknown'
 
 if product == 'desktop':
-    marker = 'id:"antigravity-2"'
-    next_marker = 'id:"antigravity-cli"'
+    markers = ['id:"antigravity-2"', 'data-download-type="hub linux"', 'antigravity-2']
+    next_markers = ['id:"antigravity-cli"', 'data-download-type="ide linux"', 'antigravity-cli']
     filename_patterns = [r'Antigravity\.tar\.gz']
     label = 'Antigravity 2.0'
 elif product == 'ide':
-    marker = 'id:"antigravity-ide"'
-    next_marker = 'id:"antigravity-sdk"'
+    markers = ['id:"antigravity-ide"', 'data-download-type="ide linux"', 'antigravity-ide']
+    next_markers = ['id:"antigravity-sdk"', 'antigravity-sdk']
     filename_patterns = [r'Antigravity%20IDE\.tar\.gz', r'Antigravity\+IDE\.tar\.gz', r'Antigravity IDE\.tar\.gz']
     label = 'Antigravity IDE'
 else:
     fail(f'Unknown product: {product}')
 
 sections = []
-start = text.find(marker)
-if start != -1:
-    end = text.find(next_marker, start)
-    sections.append(text[start:end if end != -1 else None])
-sections.append(text)
+for text in texts:
+    for marker in markers:
+        start = text.find(marker)
+        if start != -1:
+            end = -1
+            for next_marker in next_markers:
+                e = text.find(next_marker, start)
+                if e != -1 and (end == -1 or e < end):
+                    end = e
+            sections.append(text[start:end if end != -1 else None])
+
+sections.extend(texts)
 
 for section in sections:
     for filename_re in filename_patterns:
@@ -206,8 +240,32 @@ fail(f'Could not find official {label} tarball for {platform} in Google download
 PY
 }
 
+resolve_download_from_bundle() {
+  local tmpdir="$1"
+  local product="$2"
+  local result
+  if result=$(resolve_download_from_dir "$tmpdir" "$product" 2>/dev/null); then
+    printf '%s\n' "$result"
+    return 0
+  fi
+  fetch_download_bundles "$tmpdir"
+  resolve_download_from_dir "$tmpdir" "$product"
+}
+
 resolve_desktop_download() { resolve_download_from_bundle "$1" desktop; }
 resolve_ide_download() { resolve_download_from_bundle "$1" ide; }
+
+find_desktop_launcher() {
+  local dir="$1"
+  local candidate
+  for candidate in antigravity-app antigravity; do
+    if [ -x "$dir/$candidate" ]; then
+      printf '%s\n' "$dir/$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
 
 asar_extract_icon_png() {
   local asar="$1"
@@ -266,13 +324,13 @@ installed_version() {
 
 install_desktop_app() {
   local tmpdir="$1"
-  local js="$2"
   local version url
-  read -r version url < <(resolve_desktop_download "$js")
+  read -r version url < <(resolve_desktop_download "$tmpdir")
   local root="/opt/antigravity"
-  local target="$root/$DESKTOP_TOP/antigravity"
+  local existing_launcher=""
+  existing_launcher=$(find_desktop_launcher "$root/$DESKTOP_TOP" || true)
   local version_file="$root/.antigravity-linux-version"
-  if [ "$FORCE" -eq 0 ] && [ -x "$target" ] && [ "$(installed_version "$version_file")" = "$version" ]; then
+  if [ "$FORCE" -eq 0 ] && [ -n "$existing_launcher" ] && [ "$(installed_version "$version_file")" = "$version" ]; then
     log "Antigravity 2.0 $version is already installed."
     return
   fi
@@ -282,10 +340,14 @@ install_desktop_app() {
   curl -fsSL --retry 3 -o "$archive" "$url"
   tar -tzf "$archive" > "$tmpdir/desktop-list.txt"
   local top_dir
-  top_dir=$(sed -n '1{s#/.*##;p;q}' "$tmpdir/desktop-list.txt")
+  top_dir=$(sed -n '1{s#^\./##;s#/.*##;p;q}' "$tmpdir/desktop-list.txt")
   [ "$top_dir" = "$DESKTOP_TOP" ] || err "Unexpected Antigravity archive layout: $top_dir"
   tar -xzf "$archive" -C "$tmpdir"
-  [ -x "$tmpdir/$top_dir/antigravity" ] || err "Antigravity launcher not found inside tarball."
+  local extracted_launcher=""
+  extracted_launcher=$(find_desktop_launcher "$tmpdir/$top_dir" || true)
+  [ -n "$extracted_launcher" ] || err "Antigravity launcher not found inside tarball."
+  local launcher_name
+  launcher_name=$(basename "$extracted_launcher")
 
   local icon_staged="$tmpdir/antigravity.png"
   if [ -f "$tmpdir/$top_dir/resources/app.asar" ]; then
@@ -300,7 +362,7 @@ install_desktop_app() {
   fix_chrome_sandbox "${root}.new/$top_dir/chrome-sandbox"
   safe_replace_dir "${root}.new" "$root"
 
-  ln -sfn "$root/$top_dir/antigravity" /usr/local/bin/antigravity
+  ln -sfn "$root/$top_dir/$launcher_name" /usr/local/bin/antigravity
   mkdir -p /usr/share/icons/hicolor/512x512/apps /usr/share/applications
   if [ -f "$icon_staged" ]; then
     install -m 0644 "$icon_staged" /usr/share/icons/hicolor/512x512/apps/antigravity.png
@@ -323,9 +385,8 @@ DESKTOP
 
 install_ide_app() {
   local tmpdir="$1"
-  local js="$2"
   local version url
-  read -r version url < <(resolve_ide_download "$js")
+  read -r version url < <(resolve_ide_download "$tmpdir")
   local root="/opt/antigravity-ide"
   local install_dir="Antigravity-IDE"
   local version_file="$root/.antigravity-linux-version"
@@ -339,7 +400,7 @@ install_ide_app() {
   curl -fsSL --retry 3 -o "$archive" "$url"
   tar -tzf "$archive" > "$tmpdir/ide-list.txt"
   local top_dir
-  top_dir=$(sed -n '1{s#/.*##;p;q}' "$tmpdir/ide-list.txt")
+  top_dir=$(sed -n '1{s#^\./##;s#/.*##;p;q}' "$tmpdir/ide-list.txt")
   [ "$top_dir" = "Antigravity IDE" ] || err "Unexpected Antigravity IDE archive layout: $top_dir"
   tar -xzf "$archive" -C "$tmpdir"
   [ -x "$tmpdir/$top_dir/antigravity-ide" ] || err "Antigravity IDE launcher not found inside tarball."
@@ -437,19 +498,69 @@ PY
 
 install_manager_command() {
   local installer_url="$INSTALLER_URL"
+  local local_script="/usr/local/share/antigravity-linux/install.sh"
+  mkdir -p /usr/local/share/antigravity-linux
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    if [ "$(readlink -f "${BASH_SOURCE[0]}")" != "$(readlink -f "$local_script" 2>/dev/null || printf '%s' "$local_script")" ]; then
+      install -m 0755 "${BASH_SOURCE[0]}" "$local_script"
+    else
+      chmod 0755 "$local_script"
+    fi
+  elif [ -n "$installer_url" ]; then
+    curl -fsSL "$installer_url" -o "$local_script" || true
+    chmod 0755 "$local_script" || true
+  fi
+
   cat > /usr/local/bin/antigravity-linux <<SH
 #!/usr/bin/env bash
 set -euo pipefail
 SCRIPT_URL="$installer_url"
-if [ -z "\$SCRIPT_URL" ]; then
-  echo "No installer URL was stored." >&2
+LOCAL_SCRIPT="$local_script"
+REMOTE_SCRIPT=""
+
+cleanup_remote() {
+  if [ -n "\${REMOTE_SCRIPT:-}" ] && [ -f "\${REMOTE_SCRIPT:-}" ]; then
+    rm -f "\$REMOTE_SCRIPT"
+  fi
+}
+trap cleanup_remote EXIT
+
+needs_root() {
+  local arg
+  for arg in "\$@"; do
+    case "\$arg" in
+      --status|-h|--help|--print-downloads) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+run_script() {
+  local script="\$1"
+  shift
+  if [ "\$(id -u)" -eq 0 ] || ! needs_root "\$@"; then
+    env ANTIGRAVITY_LINUX_INSTALLER_URL="\$SCRIPT_URL" bash "\$script" "\$@"
+  else
+    sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="\$SCRIPT_URL" bash "\$script" "\$@"
+  fi
+}
+
+if [ -n "\$SCRIPT_URL" ]; then
+  REMOTE_SCRIPT=\$(mktemp)
+  if curl -fsSL "\$SCRIPT_URL" -o "\$REMOTE_SCRIPT"; then
+    run_script "\$REMOTE_SCRIPT" "\$@"
+    exit \$?
+  else
+    echo "Warning: Failed to fetch installer update from \$SCRIPT_URL. Falling back to local installer script..." >&2
+  fi
+fi
+
+if [ -f "\$LOCAL_SCRIPT" ]; then
+  run_script "\$LOCAL_SCRIPT" "\$@"
+else
+  echo "No installer URL was stored and no local script was found at \$LOCAL_SCRIPT." >&2
   echo "Reinstall with ANTIGRAVITY_LINUX_INSTALLER_URL set, or run install.sh locally." >&2
   exit 1
-fi
-if [ "\$(id -u)" -eq 0 ]; then
-  curl -fsSL "\$SCRIPT_URL" | env ANTIGRAVITY_LINUX_INSTALLER_URL="\$SCRIPT_URL" bash -s -- "\$@"
-else
-  curl -fsSL "\$SCRIPT_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="\$SCRIPT_URL" bash -s -- "\$@"
 fi
 SH
   chmod +x /usr/local/bin/antigravity-linux
@@ -490,21 +601,20 @@ print_downloads() {
   need curl
   need python3
   local tmp_parent="${TMPDIR:-/tmp}"
-  local tmpdir
-  tmpdir=$(mktemp -d "$tmp_parent/$PROJECT_NAME.XXXXXX")
-  local js
-  js=$(resolve_main_bundle "$tmpdir")
+  mkdir -p "$tmp_parent"
+  TMPDIR_PATH=$(mktemp -d "$tmp_parent/$PROJECT_NAME.XXXXXX")
+  local tmpdir="$TMPDIR_PATH"
+  fetch_download_page "$tmpdir"
   if [ "$INSTALL_DESKTOP" -eq 1 ]; then
     local version url
-    read -r version url < <(resolve_desktop_download "$js")
+    read -r version url < <(resolve_desktop_download "$tmpdir")
     log "Antigravity 2.0 $version: $url"
   fi
   if [ "$INSTALL_IDE" -eq 1 ]; then
     local version url
-    read -r version url < <(resolve_ide_download "$js")
+    read -r version url < <(resolve_ide_download "$tmpdir")
     log "Antigravity IDE $version: $url"
   fi
-  rm -rf "$tmpdir"
 }
 
 print_success_summary() {
@@ -523,9 +633,12 @@ print_success_summary() {
   log "- Status:    antigravity-linux --status"
   log "- Update:    sudo antigravity-linux update --all"
   log "- Uninstall: sudo antigravity-linux --uninstall"
-  if [ -z "$INSTALLER_URL" ]; then
+  if [ -n "$INSTALLER_URL" ]; then
     log ""
-    log "Note: antigravity-linux was installed without a stored URL. Re-run this local script for updates or reinstall from a published URL."
+    log "Update source: $INSTALLER_URL"
+  else
+    log ""
+    log "Update source: local script (/usr/local/share/antigravity-linux/install.sh)"
   fi
   if [ "$INSTALL_IDE" -eq 1 ]; then
     log ""
@@ -535,7 +648,7 @@ print_success_summary() {
 
 uninstall_all() {
   require_root_or_reexec
-  rm -rf /opt/antigravity /opt/antigravity.new /opt/antigravity.previous /opt/antigravity-ide /opt/antigravity-ide.new /opt/antigravity-ide.previous
+  rm -rf /opt/antigravity /opt/antigravity.new /opt/antigravity.previous /opt/antigravity-ide /opt/antigravity-ide.new /opt/antigravity-ide.previous /usr/local/share/antigravity-linux
   rm -f /usr/local/bin/antigravity /usr/local/bin/antigravity-ide /usr/local/bin/update-antigravity /usr/local/bin/update-antigravity-ide /usr/local/bin/antigravity-linux
   rm -f /usr/share/applications/antigravity.desktop /usr/share/applications/antigravity-ide.desktop
   rm -f /usr/share/icons/hicolor/512x512/apps/antigravity.png /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png
@@ -562,13 +675,11 @@ main() {
   install_deps_debian
   local tmp_parent="${TMPDIR:-/var/tmp}"
   mkdir -p "$tmp_parent"
-  local tmpdir
-  tmpdir=$(mktemp -d "$tmp_parent/$PROJECT_NAME.XXXXXX")
-  trap 'rm -rf "$tmpdir"' EXIT
-  local js
-  js=$(resolve_main_bundle "$tmpdir")
-  [ "$INSTALL_DESKTOP" -eq 1 ] && install_desktop_app "$tmpdir" "$js"
-  [ "$INSTALL_IDE" -eq 1 ] && install_ide_app "$tmpdir" "$js"
+  TMPDIR_PATH=$(mktemp -d "$tmp_parent/$PROJECT_NAME.XXXXXX")
+  local tmpdir="$TMPDIR_PATH"
+  fetch_download_page "$tmpdir"
+  [ "$INSTALL_DESKTOP" -eq 1 ] && install_desktop_app "$tmpdir"
+  [ "$INSTALL_IDE" -eq 1 ] && install_ide_app "$tmpdir"
   install_nautilus_extension
   if [ "$INSTALL_CLI" -eq 1 ]; then
     log "Running Google's official Antigravity CLI installer for the non-root user..."
