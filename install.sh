@@ -290,6 +290,32 @@ with asar.open('rb') as f:
 PY
 }
 
+asar_extract_wm_class() {
+  local asar="$1"
+  python3 - "$asar" <<'PY'
+import json, struct, sys
+from pathlib import Path
+asar = Path(sys.argv[1])
+with asar.open('rb') as f:
+    f.read(4)
+    header_size = struct.unpack('<I', f.read(4))[0]
+    f.read(4)
+    json_size = struct.unpack('<I', f.read(4))[0]
+    header = json.loads(f.read(json_size).decode())
+pkg_entry = header.get('files', {}).get('package.json')
+if not pkg_entry:
+    raise SystemExit(1)
+with asar.open('rb') as f:
+    f.seek(8 + header_size + int(pkg_entry['offset']))
+    pkg = json.loads(f.read(int(pkg_entry['size'])).decode())
+desktop_name = (pkg.get('desktopName') or '').strip()
+if desktop_name.endswith('.desktop'):
+    desktop_name = desktop_name[:-len('.desktop')]
+if desktop_name:
+    print(desktop_name)
+PY
+}
+
 safe_replace_dir() {
   local newdir="$1"
   local target="$2"
@@ -350,8 +376,17 @@ install_desktop_app() {
   launcher_name=$(basename "$extracted_launcher")
 
   local icon_staged="$tmpdir/antigravity.png"
+  local wm_class="Antigravity"
+  if [ "$launcher_name" != "antigravity" ]; then
+    wm_class="$launcher_name"
+  fi
   if [ -f "$tmpdir/$top_dir/resources/app.asar" ]; then
     asar_extract_icon_png "$tmpdir/$top_dir/resources/app.asar" "$icon_staged" || warn "Could not extract desktop icon; continuing."
+    local detected_wm_class=""
+    detected_wm_class=$(asar_extract_wm_class "$tmpdir/$top_dir/resources/app.asar" 2>/dev/null || true)
+    if [ -n "$detected_wm_class" ]; then
+      wm_class="$detected_wm_class"
+    fi
   fi
 
   rm -rf "${root}.new"
@@ -377,7 +412,7 @@ Terminal=false
 Type=Application
 Categories=Development;IDE;
 StartupNotify=true
-StartupWMClass=Antigravity
+StartupWMClass=$wm_class
 DESKTOP
   refresh_desktop_caches
   log "Installed Antigravity 2.0 $version at $root/$top_dir"
