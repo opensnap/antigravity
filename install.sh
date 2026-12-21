@@ -5,7 +5,13 @@
 set -euo pipefail
 
 ORIGINAL_ARGS=("$@")
+SCRIPT_SOURCE=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ] && [ -r "${BASH_SOURCE[0]}" ]; then
+  SCRIPT_SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+fi
 PROJECT_NAME="antigravity-linux"
+LOCAL_INSTALLER_DIR="/usr/local/share/antigravity-linux"
+LOCAL_INSTALLER="$LOCAL_INSTALLER_DIR/install.sh"
 DOWNLOAD_PAGE="https://antigravity.google/download"
 CLI_INSTALLER="https://antigravity.google/cli/install.sh"
 INSTALL_DESKTOP=1
@@ -507,23 +513,90 @@ PY
   log "Installed Nautilus context-menu helper. Restart Files/Nautilus to see it."
 }
 
+existing_installer_url() {
+  local manager="/usr/local/bin/antigravity-linux"
+  if [ -r "$manager" ]; then
+    sed -n 's/^SCRIPT_URL="\(.*\)"$/\1/p' "$manager" | head -n 1 | sed 's/\\\([\\"`$]\)/\1/g'
+  fi
+}
+
 install_manager_command() {
   local installer_url="$INSTALLER_URL"
-  cat > /usr/local/bin/antigravity-linux <<SH
-#!/usr/bin/env bash
-set -euo pipefail
-SCRIPT_URL="$installer_url"
-if [ -z "\$SCRIPT_URL" ]; then
-  echo "No installer URL was stored." >&2
+  if [ -z "$installer_url" ]; then
+    installer_url=$(existing_installer_url)
+    if [ -n "$installer_url" ]; then
+      INSTALLER_URL="$installer_url"
+    fi
+  fi
+
+  mkdir -p "$LOCAL_INSTALLER_DIR"
+  if [ -n "$SCRIPT_SOURCE" ] && [ -r "$SCRIPT_SOURCE" ]; then
+    if [ ! "$SCRIPT_SOURCE" -ef "$LOCAL_INSTALLER" ]; then
+      install -m 0755 "$SCRIPT_SOURCE" "$LOCAL_INSTALLER"
+    fi
+  elif [ -n "$installer_url" ]; then
+    local tmp_script
+    tmp_script=$(mktemp "${TMPDIR:-/tmp}/$PROJECT_NAME-script.XXXXXX")
+    if curl -fsSL --retry 3 -o "$tmp_script" "$installer_url" 2>/dev/null && bash -n "$tmp_script" 2>/dev/null; then
+      install -m 0755 "$tmp_script" "$LOCAL_INSTALLER"
+    fi
+    rm -f "$tmp_script"
+  fi
+
+  local escaped_url
+  escaped_url=$(printf '%s' "$installer_url" | sed 's/[\\"`$]/\\&/g')
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -euo pipefail\n'
+    printf 'SCRIPT_URL="%s"\n' "$escaped_url"
+    printf 'LOCAL_SCRIPT="%s"\n' "$LOCAL_INSTALLER"
+    cat <<'SH'
+is_read_only_offline=0
+is_read_only_online=0
+skip_next=0
+for arg in "$@"; do
+  if [ "$skip_next" -eq 1 ]; then
+    skip_next=0
+    continue
+  fi
+  case "$arg" in
+    --install-url) skip_next=1 ;;
+    --status|-h|--help) is_read_only_offline=1 ;;
+    --print-downloads) is_read_only_online=1 ;;
+  esac
+done
+
+run_local() {
+  if [ "$is_read_only_offline" -eq 1 ] || [ "$is_read_only_online" -eq 1 ] || [ "$(id -u)" -eq 0 ]; then
+    exec env ANTIGRAVITY_LINUX_INSTALLER_URL="$SCRIPT_URL" bash "$LOCAL_SCRIPT" "$@"
+  else
+    exec sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="$SCRIPT_URL" bash "$LOCAL_SCRIPT" "$@"
+  fi
+}
+
+run_remote() {
+  if [ "$is_read_only_offline" -eq 1 ] || [ "$is_read_only_online" -eq 1 ] || [ "$(id -u)" -eq 0 ]; then
+    curl -fsSL "$SCRIPT_URL" | env ANTIGRAVITY_LINUX_INSTALLER_URL="$SCRIPT_URL" bash -s -- "$@"
+  else
+    curl -fsSL "$SCRIPT_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="$SCRIPT_URL" bash -s -- "$@"
+  fi
+}
+
+if [ "$is_read_only_offline" -eq 1 ] && [ -r "$LOCAL_SCRIPT" ]; then
+  run_local "$@"
+fi
+
+if [ -n "$SCRIPT_URL" ]; then
+  run_remote "$@"
+elif [ -r "$LOCAL_SCRIPT" ]; then
+  run_local "$@"
+else
+  echo "No installer URL or local installer copy was found." >&2
   echo "Reinstall with ANTIGRAVITY_LINUX_INSTALLER_URL set, or run install.sh locally." >&2
   exit 1
 fi
-if [ "\$(id -u)" -eq 0 ]; then
-  curl -fsSL "\$SCRIPT_URL" | env ANTIGRAVITY_LINUX_INSTALLER_URL="\$SCRIPT_URL" bash -s -- "\$@"
-else
-  curl -fsSL "\$SCRIPT_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="\$SCRIPT_URL" bash -s -- "\$@"
-fi
 SH
+  } > /usr/local/bin/antigravity-linux
   chmod +x /usr/local/bin/antigravity-linux
   cat > /usr/local/bin/update-antigravity <<'SH'
 #!/usr/bin/env bash
@@ -554,7 +627,15 @@ print_status() {
     log "- Antigravity IDE: not installed by this helper"
   fi
   if [ -x /usr/local/bin/antigravity-linux ]; then
-    log "- Update helper: installed"
+    local stored_url
+    stored_url=$(existing_installer_url)
+    if [ -n "$stored_url" ]; then
+      log "- Update helper: installed (remote: $stored_url)"
+    elif [ -r "$LOCAL_INSTALLER" ]; then
+      log "- Update helper: installed (local copy)"
+    else
+      log "- Update helper: installed (no stored URL)"
+    fi
   else
     log "- Update helper: not installed"
   fi
@@ -601,7 +682,11 @@ print_success_summary() {
   log "- Uninstall: sudo antigravity-linux --uninstall"
   if [ -z "$INSTALLER_URL" ]; then
     log ""
-    log "Note: antigravity-linux was installed without a stored URL. Re-run this local script for updates or reinstall from a published URL."
+    if [ -r "$LOCAL_INSTALLER" ]; then
+      log "Note: antigravity-linux is using a local copy of install.sh (no remote installer URL stored). Updates will still fetch the latest Google Antigravity releases, or pass --install-url URL to also self-update the helper."
+    else
+      log "Note: antigravity-linux was installed without a stored URL. Re-run this local script for updates or reinstall from a published URL."
+    fi
   fi
   if [ "$INSTALL_IDE" -eq 1 ]; then
     log ""
@@ -611,7 +696,7 @@ print_success_summary() {
 
 uninstall_all() {
   require_root_or_reexec
-  rm -rf /opt/antigravity /opt/antigravity.new /opt/antigravity.previous /opt/antigravity-ide /opt/antigravity-ide.new /opt/antigravity-ide.previous
+  rm -rf /opt/antigravity /opt/antigravity.new /opt/antigravity.previous /opt/antigravity-ide /opt/antigravity-ide.new /opt/antigravity-ide.previous "$LOCAL_INSTALLER_DIR"
   remove_helper_symlink /usr/local/bin/antigravity /opt/antigravity/ || true
   remove_helper_symlink /usr/local/bin/antigravity-app /opt/antigravity/ || true
   rm -f /usr/local/bin/antigravity-ide /usr/local/bin/update-antigravity /usr/local/bin/update-antigravity-ide /usr/local/bin/antigravity-linux

@@ -75,7 +75,7 @@ curl -fsSL "$INSTALLER_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="$INST
 
 ## Update
 
-Once installed from a published URL:
+Once installed (from a published URL or a local checkout):
 
 ```bash
 sudo antigravity-linux update --all
@@ -95,13 +95,11 @@ sudo update-antigravity-ide
 
 ## Status
 
-When installed from a published URL:
-
 ```bash
 antigravity-linux --status
 ```
 
-For local-checkout installs without a stored installer URL, use the local script:
+Or directly from a local checkout:
 
 ```bash
 bash install.sh --status
@@ -109,19 +107,17 @@ bash install.sh --status
 
 ## Uninstall
 
-When installed from a published URL:
-
 ```bash
 sudo antigravity-linux --uninstall
 ```
 
-For local-checkout installs without a stored installer URL, use the local script:
+Or directly from a local checkout:
 
 ```bash
 sudo bash install.sh --uninstall
 ```
 
-The uninstall removes helper-managed files from `/opt`, `/usr/local/bin`, `/usr/share/applications`, `/usr/share/icons`, and the Nautilus extension path. It does not delete user settings in home directories.
+The uninstall removes helper-managed files from `/opt`, `/usr/local/bin`, `/usr/local/share/antigravity-linux`, `/usr/share/applications`, `/usr/share/icons`, and the Nautilus extension path. It does not delete user settings in home directories.
 
 ## Options
 
@@ -147,7 +143,7 @@ The uninstall removes helper-managed files from `/opt`, `/usr/local/bin`, `/usr/
 | Antigravity 2.0 | `/opt/antigravity` |
 | Antigravity IDE | `/opt/antigravity-ide` |
 | CLI launchers | `/usr/local/bin/antigravity-app`, `/usr/local/bin/antigravity-ide` |
-| Update helper | `/usr/local/bin/antigravity-linux` |
+| Update helper | `/usr/local/bin/antigravity-linux`, `/usr/local/share/antigravity-linux/install.sh` |
 | App launchers | `/usr/share/applications/antigravity*.desktop` |
 | Icons | `/usr/share/icons/hicolor/512x512/apps/` |
 | Nautilus extension | `/usr/share/nautilus-python/extensions/open-in-antigravity-ide.py` |
