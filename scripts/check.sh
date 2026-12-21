@@ -19,4 +19,9 @@ if ! grep -q '/opt/antigravity.new' install.sh || ! grep -q '/opt/antigravity-id
   exit 1
 fi
 
+if ! grep -q 'LOCAL_INSTALLER_DIR="/usr/local/share/antigravity-linux"' install.sh || ! grep -q '"\$LOCAL_INSTALLER_DIR"' install.sh; then
+  echo "install.sh must manage and clean up /usr/local/share/antigravity-linux." >&2
+  exit 1
+fi
+
 echo "All checks passed."

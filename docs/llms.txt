@@ -81,7 +81,7 @@ sudo bash install.sh --all
 
 ## Update Commands
 
-When installed from a published URL, update both apps:
+Update both apps (works for both published URL and local installs):
 
 ```bash
 sudo antigravity-linux update --all
@@ -99,11 +99,11 @@ Update only Antigravity IDE:
 sudo update-antigravity-ide
 ```
 
-If installed from a local checkout without a stored installer URL, re-run the local script for updates.
+When installed with a stored URL, updates fetch the latest installer script first. When installed locally without a URL, `antigravity-linux` falls back to its local copy at `/usr/local/share/antigravity-linux/install.sh`.
 
 ## Status and Uninstall
 
-Show helper-managed install status:
+Show helper-managed install status (runs locally without sudo):
 
 ```bash
 antigravity-linux --status
@@ -115,14 +115,14 @@ Uninstall helper-managed files:
 sudo antigravity-linux --uninstall
 ```
 
-For local-checkout installs without a stored installer URL:
+Or directly from a local repository checkout:
 
 ```bash
 bash install.sh --status
 sudo bash install.sh --uninstall
 ```
 
-Uninstall removes helper-managed files under /opt, /usr/local/bin, /usr/share/applications, /usr/share/icons, and the Nautilus extension path. It does not delete user settings in home directories.
+Uninstall removes helper-managed files under /opt, /usr/local/bin, /usr/local/share/antigravity-linux, /usr/share/applications, /usr/share/icons, and the Nautilus extension path. It does not delete user settings in home directories.
 
 ## Installer Options
 
@@ -144,10 +144,10 @@ Uninstall removes helper-managed files under /opt, /usr/local/bin, /usr/share/ap
 
 - Google Antigravity 2.0: /opt/antigravity
 - Antigravity IDE: /opt/antigravity-ide
-- CLI launchers: /usr/local/bin/antigravity and /usr/local/bin/antigravity-ide
-- Update helper: /usr/local/bin/antigravity-linux
+- CLI launchers: /usr/local/bin/antigravity-app and /usr/local/bin/antigravity-ide
+- Update helper: /usr/local/bin/antigravity-linux and /usr/local/share/antigravity-linux/install.sh
 - Desktop-specific update helpers: /usr/local/bin/update-antigravity and /usr/local/bin/update-antigravity-ide
-- App launchers: /usr/share/applications/antigravity.desktop and /usr/share/applications/antigravity-ide.desktop
+- App launchers: /usr/share/applications/antigravity-app.desktop and /usr/share/applications/antigravity-ide.desktop
 - Icons: /usr/share/icons/hicolor/512x512/apps/
 - Optional Nautilus extension: /usr/share/nautilus-python/extensions/open-in-antigravity-ide.py
 
@@ -229,14 +229,15 @@ The installation is designed to be reversible. The --uninstall command removes:
 - /opt/antigravity-ide
 - /opt/antigravity-ide.new
 - /opt/antigravity-ide.previous
-- /usr/local/bin/antigravity
+- /usr/local/bin/antigravity-app (and legacy /usr/local/bin/antigravity symlink)
 - /usr/local/bin/antigravity-ide
 - /usr/local/bin/update-antigravity
 - /usr/local/bin/update-antigravity-ide
 - /usr/local/bin/antigravity-linux
-- /usr/share/applications/antigravity.desktop
+- /usr/local/share/antigravity-linux
+- /usr/share/applications/antigravity-app.desktop (and legacy /usr/share/applications/antigravity.desktop)
 - /usr/share/applications/antigravity-ide.desktop
-- /usr/share/icons/hicolor/512x512/apps/antigravity.png
+- /usr/share/icons/hicolor/512x512/apps/antigravity-app.png (and legacy /usr/share/icons/hicolor/512x512/apps/antigravity.png)
 - /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png
 - /usr/share/nautilus-python/extensions/open-in-antigravity-ide.py
 

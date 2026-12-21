@@ -5,7 +5,13 @@
 set -euo pipefail
 
 ORIGINAL_ARGS=("$@")
+SCRIPT_SOURCE=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ] && [ -r "${BASH_SOURCE[0]}" ]; then
+  SCRIPT_SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+fi
 PROJECT_NAME="antigravity-linux"
+LOCAL_INSTALLER_DIR="/usr/local/share/antigravity-linux"
+LOCAL_INSTALLER="$LOCAL_INSTALLER_DIR/install.sh"
 DOWNLOAD_PAGE="https://antigravity.google/download"
 CLI_INSTALLER="https://antigravity.google/cli/install.sh"
 INSTALL_DESKTOP=1
@@ -127,6 +133,10 @@ resolve_main_bundle() {
   local html="$tmpdir/download.html"
   local js="$tmpdir/download.js"
   curl -fsSL --compressed --retry 3 -o "$html" "$DOWNLOAD_PAGE"
+  if grep -Eq 'Antigravity(\.tar\.gz|(%20|\+| )IDE\.tar\.gz)' "$html"; then
+    printf '%s\n' "$html"
+    return 0
+  fi
   local main_js_url
   main_js_url=$(python3 - "$html" "$DOWNLOAD_PAGE" <<'PY'
 import re, sys
@@ -264,15 +274,75 @@ installed_version() {
   cat "$file" 2>/dev/null || true
 }
 
+remove_helper_symlink() {
+  local link="$1"
+  local target_prefix="$2"
+  if [ -L "$link" ]; then
+    case "$(readlink "$link" 2>/dev/null || true)" in
+      "${target_prefix}"*)
+        rm -f "$link"
+        return 0
+        ;;
+    esac
+  fi
+  return 1
+}
+
+installed_desktop_command() {
+  local cmd
+  for cmd in /usr/local/bin/antigravity-app /usr/local/bin/antigravity; do
+    if [ -x "$cmd" ] && [ -L "$cmd" ]; then
+      case "$(readlink "$cmd" 2>/dev/null || true)" in
+        /opt/antigravity/*)
+          printf '%s\n' "$cmd"
+          return 0
+          ;;
+      esac
+    fi
+  done
+  return 0
+}
+
+cleanup_legacy_desktop_launcher() {
+  local active_launcher="$1"
+  local legacy_launcher="antigravity"
+  if [ "$active_launcher" = "antigravity" ]; then
+    legacy_launcher="antigravity-app"
+  fi
+  local migrated=0
+  if remove_helper_symlink "/usr/local/bin/$legacy_launcher" "/opt/antigravity/"; then
+    migrated=1
+  fi
+  local legacy_desktop="/usr/share/applications/${legacy_launcher}.desktop"
+  if [ -f "$legacy_desktop" ] && grep -Eq "^Exec=/usr/local/bin/${legacy_launcher}([[:space:]]|$)" "$legacy_desktop"; then
+    rm -f "$legacy_desktop"
+    migrated=1
+  fi
+  if [ "$migrated" -eq 1 ]; then
+    rm -f "/usr/share/icons/hicolor/512x512/apps/${legacy_launcher}.png"
+    log "Migrated legacy Antigravity launcher from $legacy_launcher to $active_launcher."
+    return 0
+  fi
+  return 1
+}
+
 install_desktop_app() {
   local tmpdir="$1"
   local js="$2"
   local version url
   read -r version url < <(resolve_desktop_download "$js")
   local root="/opt/antigravity"
-  local target="$root/$DESKTOP_TOP/antigravity"
   local version_file="$root/.antigravity-linux-version"
-  if [ "$FORCE" -eq 0 ] && [ -x "$target" ] && [ "$(installed_version "$version_file")" = "$version" ]; then
+  local current_launcher=""
+  if [ -x "$root/$DESKTOP_TOP/antigravity-app" ] && [ -x /usr/local/bin/antigravity-app ] && [ -f /usr/share/applications/antigravity-app.desktop ]; then
+    current_launcher="antigravity-app"
+  elif [ -x "$root/$DESKTOP_TOP/antigravity" ] && [ -x /usr/local/bin/antigravity ] && [ -f /usr/share/applications/antigravity.desktop ]; then
+    current_launcher="antigravity"
+  fi
+  if [ "$FORCE" -eq 0 ] && [ -n "$current_launcher" ] && [ "$(installed_version "$version_file")" = "$version" ]; then
+    if cleanup_legacy_desktop_launcher "$current_launcher"; then
+      refresh_desktop_caches
+    fi
     log "Antigravity 2.0 $version is already installed."
     return
   fi
@@ -285,9 +355,16 @@ install_desktop_app() {
   top_dir=$(sed -n '1{s#/.*##;p;q}' "$tmpdir/desktop-list.txt")
   [ "$top_dir" = "$DESKTOP_TOP" ] || err "Unexpected Antigravity archive layout: $top_dir"
   tar -xzf "$archive" -C "$tmpdir"
-  [ -x "$tmpdir/$top_dir/antigravity" ] || err "Antigravity launcher not found inside tarball."
+  local launcher=""
+  if [ -x "$tmpdir/$top_dir/antigravity-app" ]; then
+    launcher="antigravity-app"
+  elif [ -x "$tmpdir/$top_dir/antigravity" ]; then
+    launcher="antigravity"
+  else
+    err "Antigravity launcher not found inside tarball."
+  fi
 
-  local icon_staged="$tmpdir/antigravity.png"
+  local icon_staged="$tmpdir/${launcher}.png"
   if [ -f "$tmpdir/$top_dir/resources/app.asar" ]; then
     asar_extract_icon_png "$tmpdir/$top_dir/resources/app.asar" "$icon_staged" || warn "Could not extract desktop icon; continuing."
   fi
@@ -300,23 +377,24 @@ install_desktop_app() {
   fix_chrome_sandbox "${root}.new/$top_dir/chrome-sandbox"
   safe_replace_dir "${root}.new" "$root"
 
-  ln -sfn "$root/$top_dir/antigravity" /usr/local/bin/antigravity
+  ln -sfn "$root/$top_dir/$launcher" "/usr/local/bin/$launcher"
   mkdir -p /usr/share/icons/hicolor/512x512/apps /usr/share/applications
   if [ -f "$icon_staged" ]; then
-    install -m 0644 "$icon_staged" /usr/share/icons/hicolor/512x512/apps/antigravity.png
+    install -m 0644 "$icon_staged" "/usr/share/icons/hicolor/512x512/apps/${launcher}.png"
   fi
-  cat > /usr/share/applications/antigravity.desktop <<DESKTOP
+  cat > "/usr/share/applications/${launcher}.desktop" <<DESKTOP
 [Desktop Entry]
 Name=Antigravity
 Comment=Google Antigravity 2.0 agent platform
-Exec=/usr/local/bin/antigravity %U
-Icon=antigravity
+Exec=/usr/local/bin/${launcher} %U
+Icon=${launcher}
 Terminal=false
 Type=Application
 Categories=Development;IDE;
 StartupNotify=true
 StartupWMClass=Antigravity
 DESKTOP
+  cleanup_legacy_desktop_launcher "$launcher" || true
   refresh_desktop_caches
   log "Installed Antigravity 2.0 $version at $root/$top_dir"
 }
@@ -435,23 +513,90 @@ PY
   log "Installed Nautilus context-menu helper. Restart Files/Nautilus to see it."
 }
 
+existing_installer_url() {
+  local manager="/usr/local/bin/antigravity-linux"
+  if [ -r "$manager" ]; then
+    sed -n 's/^SCRIPT_URL="\(.*\)"$/\1/p' "$manager" | head -n 1 | sed 's/\\\([\\"`$]\)/\1/g'
+  fi
+}
+
 install_manager_command() {
   local installer_url="$INSTALLER_URL"
-  cat > /usr/local/bin/antigravity-linux <<SH
-#!/usr/bin/env bash
-set -euo pipefail
-SCRIPT_URL="$installer_url"
-if [ -z "\$SCRIPT_URL" ]; then
-  echo "No installer URL was stored." >&2
+  if [ -z "$installer_url" ]; then
+    installer_url=$(existing_installer_url)
+    if [ -n "$installer_url" ]; then
+      INSTALLER_URL="$installer_url"
+    fi
+  fi
+
+  mkdir -p "$LOCAL_INSTALLER_DIR"
+  if [ -n "$SCRIPT_SOURCE" ] && [ -r "$SCRIPT_SOURCE" ]; then
+    if [ ! "$SCRIPT_SOURCE" -ef "$LOCAL_INSTALLER" ]; then
+      install -m 0755 "$SCRIPT_SOURCE" "$LOCAL_INSTALLER"
+    fi
+  elif [ -n "$installer_url" ]; then
+    local tmp_script
+    tmp_script=$(mktemp "${TMPDIR:-/tmp}/$PROJECT_NAME-script.XXXXXX")
+    if curl -fsSL --retry 3 -o "$tmp_script" "$installer_url" 2>/dev/null && bash -n "$tmp_script" 2>/dev/null; then
+      install -m 0755 "$tmp_script" "$LOCAL_INSTALLER"
+    fi
+    rm -f "$tmp_script"
+  fi
+
+  local escaped_url
+  escaped_url=$(printf '%s' "$installer_url" | sed 's/[\\"`$]/\\&/g')
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -euo pipefail\n'
+    printf 'SCRIPT_URL="%s"\n' "$escaped_url"
+    printf 'LOCAL_SCRIPT="%s"\n' "$LOCAL_INSTALLER"
+    cat <<'SH'
+is_read_only_offline=0
+is_read_only_online=0
+skip_next=0
+for arg in "$@"; do
+  if [ "$skip_next" -eq 1 ]; then
+    skip_next=0
+    continue
+  fi
+  case "$arg" in
+    --install-url) skip_next=1 ;;
+    --status|-h|--help) is_read_only_offline=1 ;;
+    --print-downloads) is_read_only_online=1 ;;
+  esac
+done
+
+run_local() {
+  if [ "$is_read_only_offline" -eq 1 ] || [ "$is_read_only_online" -eq 1 ] || [ "$(id -u)" -eq 0 ]; then
+    exec env ANTIGRAVITY_LINUX_INSTALLER_URL="$SCRIPT_URL" bash "$LOCAL_SCRIPT" "$@"
+  else
+    exec sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="$SCRIPT_URL" bash "$LOCAL_SCRIPT" "$@"
+  fi
+}
+
+run_remote() {
+  if [ "$is_read_only_offline" -eq 1 ] || [ "$is_read_only_online" -eq 1 ] || [ "$(id -u)" -eq 0 ]; then
+    curl -fsSL "$SCRIPT_URL" | env ANTIGRAVITY_LINUX_INSTALLER_URL="$SCRIPT_URL" bash -s -- "$@"
+  else
+    curl -fsSL "$SCRIPT_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="$SCRIPT_URL" bash -s -- "$@"
+  fi
+}
+
+if [ "$is_read_only_offline" -eq 1 ] && [ -r "$LOCAL_SCRIPT" ]; then
+  run_local "$@"
+fi
+
+if [ -n "$SCRIPT_URL" ]; then
+  run_remote "$@"
+elif [ -r "$LOCAL_SCRIPT" ]; then
+  run_local "$@"
+else
+  echo "No installer URL or local installer copy was found." >&2
   echo "Reinstall with ANTIGRAVITY_LINUX_INSTALLER_URL set, or run install.sh locally." >&2
   exit 1
 fi
-if [ "\$(id -u)" -eq 0 ]; then
-  curl -fsSL "\$SCRIPT_URL" | env ANTIGRAVITY_LINUX_INSTALLER_URL="\$SCRIPT_URL" bash -s -- "\$@"
-else
-  curl -fsSL "\$SCRIPT_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="\$SCRIPT_URL" bash -s -- "\$@"
-fi
 SH
+  } > /usr/local/bin/antigravity-linux
   chmod +x /usr/local/bin/antigravity-linux
   cat > /usr/local/bin/update-antigravity <<'SH'
 #!/usr/bin/env bash
@@ -467,9 +612,11 @@ SH
 
 print_status() {
   log "Antigravity Linux status"
-  if [ -x /usr/local/bin/antigravity ]; then
+  local desktop_cmd
+  desktop_cmd=$(installed_desktop_command)
+  if [ -n "$desktop_cmd" ]; then
     log "- Antigravity 2.0: installed ($(installed_version /opt/antigravity/.antigravity-linux-version))"
-    log "  Command: /usr/local/bin/antigravity"
+    log "  Command: $desktop_cmd"
   else
     log "- Antigravity 2.0: not installed by this helper"
   fi
@@ -480,7 +627,15 @@ print_status() {
     log "- Antigravity IDE: not installed by this helper"
   fi
   if [ -x /usr/local/bin/antigravity-linux ]; then
-    log "- Update helper: installed"
+    local stored_url
+    stored_url=$(existing_installer_url)
+    if [ -n "$stored_url" ]; then
+      log "- Update helper: installed (remote: $stored_url)"
+    elif [ -r "$LOCAL_INSTALLER" ]; then
+      log "- Update helper: installed (local copy)"
+    else
+      log "- Update helper: installed (no stored URL)"
+    fi
   else
     log "- Update helper: not installed"
   fi
@@ -513,7 +668,9 @@ print_success_summary() {
   log ""
   log "Installed:"
   if [ "$INSTALL_DESKTOP" -eq 1 ]; then
-    log "- Antigravity 2.0: /usr/local/bin/antigravity"
+    local desktop_cmd
+    desktop_cmd=$(installed_desktop_command)
+    log "- Antigravity 2.0: ${desktop_cmd:-/usr/local/bin/antigravity-app}"
   fi
   if [ "$INSTALL_IDE" -eq 1 ]; then
     log "- Antigravity IDE: /usr/local/bin/antigravity-ide"
@@ -525,7 +682,11 @@ print_success_summary() {
   log "- Uninstall: sudo antigravity-linux --uninstall"
   if [ -z "$INSTALLER_URL" ]; then
     log ""
-    log "Note: antigravity-linux was installed without a stored URL. Re-run this local script for updates or reinstall from a published URL."
+    if [ -r "$LOCAL_INSTALLER" ]; then
+      log "Note: antigravity-linux is using a local copy of install.sh (no remote installer URL stored). Updates will still fetch the latest Google Antigravity releases, or pass --install-url URL to also self-update the helper."
+    else
+      log "Note: antigravity-linux was installed without a stored URL. Re-run this local script for updates or reinstall from a published URL."
+    fi
   fi
   if [ "$INSTALL_IDE" -eq 1 ]; then
     log ""
@@ -535,10 +696,12 @@ print_success_summary() {
 
 uninstall_all() {
   require_root_or_reexec
-  rm -rf /opt/antigravity /opt/antigravity.new /opt/antigravity.previous /opt/antigravity-ide /opt/antigravity-ide.new /opt/antigravity-ide.previous
-  rm -f /usr/local/bin/antigravity /usr/local/bin/antigravity-ide /usr/local/bin/update-antigravity /usr/local/bin/update-antigravity-ide /usr/local/bin/antigravity-linux
-  rm -f /usr/share/applications/antigravity.desktop /usr/share/applications/antigravity-ide.desktop
-  rm -f /usr/share/icons/hicolor/512x512/apps/antigravity.png /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png
+  rm -rf /opt/antigravity /opt/antigravity.new /opt/antigravity.previous /opt/antigravity-ide /opt/antigravity-ide.new /opt/antigravity-ide.previous "$LOCAL_INSTALLER_DIR"
+  remove_helper_symlink /usr/local/bin/antigravity /opt/antigravity/ || true
+  remove_helper_symlink /usr/local/bin/antigravity-app /opt/antigravity/ || true
+  rm -f /usr/local/bin/antigravity-ide /usr/local/bin/update-antigravity /usr/local/bin/update-antigravity-ide /usr/local/bin/antigravity-linux
+  rm -f /usr/share/applications/antigravity.desktop /usr/share/applications/antigravity-app.desktop /usr/share/applications/antigravity-ide.desktop
+  rm -f /usr/share/icons/hicolor/512x512/apps/antigravity.png /usr/share/icons/hicolor/512x512/apps/antigravity-app.png /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png
   rm -f /usr/share/nautilus-python/extensions/open-in-antigravity-ide.py
   refresh_desktop_caches
   log "Removed helper-managed Antigravity files. User settings under home directories were left untouched."
@@ -564,7 +727,8 @@ main() {
   mkdir -p "$tmp_parent"
   local tmpdir
   tmpdir=$(mktemp -d "$tmp_parent/$PROJECT_NAME.XXXXXX")
-  trap 'rm -rf "$tmpdir"' EXIT
+  CLEANUP_TMPDIR="$tmpdir"
+  trap 'rm -rf "${CLEANUP_TMPDIR:-}"' EXIT
   local js
   js=$(resolve_main_bundle "$tmpdir")
   [ "$INSTALL_DESKTOP" -eq 1 ] && install_desktop_app "$tmpdir" "$js"

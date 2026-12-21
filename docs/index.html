@@ -905,7 +905,7 @@ sudo bash install.sh --uninstall"
                   <td class="text-slate-300">CLI launchers</td>
                   <td>
                     <code class="font-mono text-sm text-teal-400"
-                      >/usr/local/bin/antigravity, /usr/local/bin/antigravity-ide</code
+                      >/usr/local/bin/antigravity-app, /usr/local/bin/antigravity-ide</code
                     >
                   </td>
                 </tr>
@@ -913,7 +913,7 @@ sudo bash install.sh --uninstall"
                   <td class="text-slate-300">Update helpers</td>
                   <td>
                     <code class="font-mono text-sm text-teal-400"
-                      >/usr/local/bin/antigravity-linux, /usr/local/bin/update-antigravity*</code
+                      >/usr/local/bin/antigravity-linux, /usr/local/bin/update-antigravity*, /usr/local/share/antigravity-linux/install.sh</code
                     >
                   </td>
                 </tr>
@@ -1167,17 +1167,17 @@ curl -fsSL "$INSTALLER_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="$INST
             <details class="faq-item" id="faq-status">
               <summary><span>How do I check install status?</span><a class="faq-link" href="#faq-status" aria-label="Link to this FAQ">#</a></summary>
               <div class="faq-body">
-                <p>Use <code>--status</code>. The installed helper works after a published URL install. The local script works from a repository checkout.</p>
+                <p>Use <code>--status</code>. The installed helper works offline without <code>sudo</code> for both published URL and local installs. The local script also works directly from a repository checkout.</p>
                 <div class="code-block mt-4">
-                  <div class="code-header"><span class="text-xs text-slate-400 font-mono">published-install-status.sh</span><button class="btn-copy" data-copy='antigravity-linux --status'>Copy</button></div>
+                  <div class="code-header"><span class="text-xs text-slate-400 font-mono">installed-status.sh</span><button class="btn-copy" data-copy='antigravity-linux --status'>Copy</button></div>
                   <div class="code-content font-mono text-slate-300 text-sm"><code>antigravity-linux <span class="syn-arg">--status</span></code></div>
                 </div>
-                <p>Checks helper-managed status after installing from the published URL.</p>
+                <p>Checks helper-managed status using the installed helper (works offline without <code>sudo</code>).</p>
                 <div class="code-block mt-4">
                   <div class="code-header"><span class="text-xs text-slate-400 font-mono">local-checkout-status.sh</span><button class="btn-copy" data-copy='bash install.sh --status'>Copy</button></div>
                   <div class="code-content font-mono text-slate-300 text-sm"><code>bash install.sh <span class="syn-arg">--status</span></code></div>
                 </div>
-                <p>Checks status directly from a local checkout when no installer URL was stored.</p>
+                <p>Checks status directly from a local repository checkout.</p>
               </div>
             </details>
 
@@ -1204,7 +1204,7 @@ curl -fsSL "$INSTALLER_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="$INST
             <details class="faq-item" id="faq-update">
               <summary><span>How do I update Antigravity?</span><a class="faq-link" href="#faq-update" aria-label="Link to this FAQ">#</a></summary>
               <div class="faq-body">
-                <p>Use the update helper installed by the published URL flow. There is one command for both apps and separate shortcuts for each product.</p>
+                <p>Use the installed update helper (works with both published URL and local installs). There is one command for both apps and separate shortcuts for each product.</p>
                 <div class="code-block mt-4">
                   <div class="code-header"><span class="text-xs text-slate-400 font-mono">update-all.sh</span><button class="btn-copy" data-copy='sudo antigravity-linux update --all'>Copy</button></div>
                   <div class="code-content font-mono text-slate-300 text-sm"><code><span class="syn-cmd">sudo</span> antigravity-linux update <span class="syn-arg">--all</span></code></div>
@@ -1228,10 +1228,10 @@ curl -fsSL "$INSTALLER_URL" | sudo -E env ANTIGRAVITY_LINUX_INSTALLER_URL="$INST
               <div class="faq-body">
                 <p>Use <code>--uninstall</code>. It removes helper-managed files from system locations and leaves user settings under home directories untouched.</p>
                 <div class="code-block mt-4">
-                  <div class="code-header"><span class="text-xs text-slate-400 font-mono">published-install-uninstall.sh</span><button class="btn-copy" data-copy='sudo antigravity-linux --uninstall'>Copy</button></div>
+                  <div class="code-header"><span class="text-xs text-slate-400 font-mono">installed-uninstall.sh</span><button class="btn-copy" data-copy='sudo antigravity-linux --uninstall'>Copy</button></div>
                   <div class="code-content font-mono text-slate-300 text-sm"><code><span class="syn-cmd">sudo</span> antigravity-linux <span class="syn-arg">--uninstall</span></code></div>
                 </div>
-                <p>Removes a helper-managed install created from the published URL.</p>
+                <p>Removes a helper-managed install using the installed helper.</p>
                 <div class="code-block mt-4">
                   <div class="code-header"><span class="text-xs text-slate-400 font-mono">local-checkout-uninstall.sh</span><button class="btn-copy" data-copy='sudo bash install.sh --uninstall'>Copy</button></div>
                   <div class="code-content font-mono text-slate-300 text-sm"><code><span class="syn-cmd">sudo</span> bash install.sh <span class="syn-arg">--uninstall</span></code></div>
